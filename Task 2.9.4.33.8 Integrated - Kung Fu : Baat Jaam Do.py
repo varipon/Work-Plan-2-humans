@@ -33,6 +33,15 @@
 
 # https://creativecommons.org/licenses/by/3.0/
 
+# ===============
+# SCRIPT REVISION
+# ===============
+
+# Mathematical Model: 2.9.4.33.8 (unchanged)
+# Script Updates (2026):
+# - Unified joint scales across motion classes (UNIFY_JOINT_LINK_SCALES / GLOBAL_JOINT_LINK_SCALE / Formula.JOINT_LINK_SCALE_FACTOR)
+# - Added explicit parent-child connector visualization (ParentConnector)
+
 
 #!/usr/bin/python
 
@@ -44,8 +53,15 @@ import math
 from mathutils import *
 from math import *
 
+# Set to True to automatically unify joint scales across all motion classes
+UNIFY_JOINT_LINK_SCALES = True
+# Master scale factor controlling the joint size across all motion classes
+GLOBAL_JOINT_LINK_SCALE = 0.35
+
 
 class Formula:
+
+    JOINT_LINK_SCALE_FACTOR = 1.0
 
     def __init__(self, P, A, J, move, part, helicity, start, end):
 
@@ -83,13 +99,14 @@ class Formula:
         self.rig = bpy.data.objects.new(move + '.' + part + '.' + helicity, self.amt)
 
         # Joints α(n) -> a[n], β(n) -> b[n], γ(n) -> y[n], δ(n) -> o[n]
-        self.a = [0 for i in range(4)] # Joint α
+        self.a = [0 for i in range(3)] # Joint α
         self.b = [0 for i in range(self.J)] # Joint β
         self.y = [0 for i in range(self.J)] # Joint γ
         self.o = [0 for i in range(self.J)] # Joint δ
+        self.e = [0 for i in range(3)] # Joint ε
 
         # Configuration Movement
-        self.configMovement(self.P, self.A, self.J, self.a, self.b, self.y, self.o)
+        self.configMovement(self.P, self.A, self.J, self.a, self.b, self.y, self.o, self.e)
 
         # Construction Movement
         self.constructMovement(self.J, self.helicity, self.amt, self.rig, self.a, self.b, self.y, self.o)
@@ -97,19 +114,39 @@ class Formula:
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A)
+
         # Configuration Linkage
-        self.configLink(self.A, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
 
-    def configMovement(self, P, A, J, a, b, y, o):
+    def resolveJointLinkScale(self, manual_joint_link_scale):
 
-        mat_a = [0 for i in range(4)] # Joint α matrix
+        if UNIFY_JOINT_LINK_SCALES:
+            auto_norm_ratio = (GLOBAL_JOINT_LINK_SCALE / self.A) if abs(self.A) > 1e-9 else 1.0
+            return self.A * auto_norm_ratio * self.JOINT_LINK_SCALE_FACTOR
+        return manual_joint_link_scale * self.JOINT_LINK_SCALE_FACTOR
+
+
+    def configMovement(self, P, A, J, a, b, y, o, e=None):
+
+        mat_a = [0 for i in range(3)] # Joint α matrix
         mat_b = [0 for i in range(self.J)] # Joint β matrix
         mat_y = [0 for i in range(self.J)] # Joint γ matrix
         mat_o = [0 for i in range(self.J)] # Joint δ matrix
+        mat_e = [0 for i in range(3)] # Joint ε matrix
+        if e is None:
+            e = [0 for i in range(3)]
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
+        mat_a[0] = Matrix.Translation(a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -128,13 +165,13 @@ class Formula:
         D = C * sqrt (2)
         E = C + D
 
-        a[0] = mathutils.Euler((-A - E + (D * 0.5), -A - (D * 0.5), 0.0), 'XYZ')
-        print ("a0 =", a[0])
-        mat_a[0] = Matrix.Translation(a[0])
+        e[1] = mathutils.Euler((-A - E + (D * 0.5), -A - (D * 0.5), 0.0), 'XYZ')
+        print ("e1 =", e[1])
+        mat_e[1] = Matrix.Translation(e[1])
 
-        a[3] = mathutils.Euler((0-a[0].x, 0-a[0].y, 0-a[0].z), 'XYZ')
-        print ("a3 =", a[3])
-        mat_a[3] = Matrix.Translation(a[3]) 
+        e[2] = mathutils.Euler((0-e[1].x, 0-e[1].y, 0-e[1].z), 'XYZ')
+        print ("e2 =", e[2])
+        mat_e[2] = Matrix.Translation(e[2])
 
         y[1] = mathutils.Euler((-A, -A, 0.0), 'XYZ')
         print ("y1 =", y[1])
@@ -142,27 +179,27 @@ class Formula:
 
 ### pattern A
 
-        b[2] = mathutils.Euler((a[0].x + E + (A * 2), a[0].y + (A * 2), 0.0), 'XYZ')
+        b[2] = mathutils.Euler((e[1].x + E + (A * 2), e[1].y + (A * 2), 0.0), 'XYZ')
         print ("b2 =", b[2])
         mat_b[2] = Matrix.Translation(b[2])
 
-        b[3] = mathutils.Euler((a[0].x + E - (D * 0.5), a[0].y - (A * 2), 0.0), 'XYZ')
+        b[3] = mathutils.Euler((e[1].x + E - (D * 0.5), e[1].y - (A * 2), 0.0), 'XYZ')
         print ("b3 =", b[3])
         mat_b[3] = Matrix.Translation(b[3])
         
-        y[2] = mathutils.Euler((a[0].x + E, a[0].y, 0.0), 'XYZ')
+        y[2] = mathutils.Euler((e[1].x + E, e[1].y, 0.0), 'XYZ')
         print ("y2 =", y[2])
         mat_y[2] = Matrix.Translation(y[2])
 
-        y[3] = mathutils.Euler((a[0].x + E - (D * 0.5), a[0].y - (D * 0.5), 0.0), 'XYZ')
+        y[3] = mathutils.Euler((e[1].x + E - (D * 0.5), e[1].y - (D * 0.5), 0.0), 'XYZ')
         print ("y3 =", y[3])
         mat_y[3] = Matrix.Translation(y[3])
 
-        o[2] = mathutils.Euler((a[0].x + E + (A * 2), a[0].y - (A * 2), 0.0), 'XYZ')
+        o[2] = mathutils.Euler((e[1].x + E + (A * 2), e[1].y - (A * 2), 0.0), 'XYZ')
         print ("o2 =", o[2])
         mat_o[2] = Matrix.Translation(o[2])
         
-        o[3] = mathutils.Euler((a[0].x + E - (D * 0.5) - (A * 2), a[0].y - (D * 0.5) - (A * 2), 0.0), 'XYZ')
+        o[3] = mathutils.Euler((e[1].x + E - (D * 0.5) - (A * 2), e[1].y - (D * 0.5) - (A * 2), 0.0), 'XYZ')
         print ("o3 =", o[3])
         mat_o[3] = Matrix.Translation(o[3])
 
@@ -175,7 +212,7 @@ class Formula:
 
         for j in range(2, J - 2):
 
-            mat_y[j + 2] = mat_a[0] @ org_rot_mat @ rot_mat @ mat_a[3] @ mat_y[j]
+            mat_y[j + 2] = mat_e[1] @ org_rot_mat @ rot_mat @ mat_e[2] @ mat_y[j]
 
 #            obj.matrix_world = mat_y[j + 2]
             # extract components back out of the matrix
@@ -183,7 +220,7 @@ class Formula:
             y[j + 2] = mathutils.Euler(loc, 'XYZ')
             print("y"+str(j + 2)+" = ", y[j + 2], rot, sca)
 
-            mat_b[j + 2] = mat_a[0] @ org_rot_mat @ rot_mat @ mat_a[3] @ mat_b[j]
+            mat_b[j + 2] = mat_e[1] @ org_rot_mat @ rot_mat @ mat_e[2] @ mat_b[j]
             
 #            obj.matrix_world = mat_b[j + 2]
             # extract components back out of the matrix
@@ -191,7 +228,7 @@ class Formula:
             b[j + 2] = mathutils.Euler(loc, 'XYZ')
             print("b"+str(j + 2)+" = ", b[j + 2], rot, sca)
 
-            mat_o[j + 2] = mat_a[0] @ org_rot_mat @ rot_mat @ mat_a[3] @ mat_o[j]
+            mat_o[j + 2] = mat_e[1] @ org_rot_mat @ rot_mat @ mat_e[2] @ mat_o[j]
             
 #            obj.matrix_world = mat_o[j + 2]
             # extract components back out of the matrix
@@ -228,6 +265,10 @@ class Formula:
         bpy.ops.object.editmode_toggle()
 
         # Construction Linkage
+        aa[1][0] = amt.edit_bones.new('a1a0')
+        aa[1][0].head = a[1]
+        aa[1][0].tail = a[0]
+
         aa[2][1] = amt.edit_bones.new('a2a1')
         aa[2][1].head = a[2]
         aa[2][1].tail = a[1]
@@ -337,7 +378,9 @@ class Formula:
         rig.pose.bones["a1b1"].rotation_euler.z = math.radians(end)
         rig.pose.bones["a1b1"].keyframe_insert(data_path="rotation_euler",frame=frame_end)
 
-        for curve in bpy.context.active_object.animation_data.action.fcurves:
+        action = bpy.context.active_object.animation_data.action
+        fcurves = action.fcurves if hasattr(action, 'fcurves') else action.layers[0].strips[0].channelbag(bpy.context.active_object.animation_data.action_slot).fcurves
+        for curve in fcurves:
             cycles = curve.modifiers.new(type='CYCLES')
             cycles.mode_before = 'REPEAT_OFFSET'
             cycles.mode_after = 'REPEAT_OFFSET'
@@ -356,8 +399,14 @@ class Formula:
     #   Z = -Q*2
         Z = 0.0
 
-        obj_joint = bpy.data.objects["joint.gold.000"].copy()
+        obj_joint = bpy.data.objects["joint.gold.a1a0"].copy()
         obj_joint.location = (0.0, 0.0, -Q*3+Z)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "a1a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
+        obj_joint = bpy.data.objects["joint.gold.a2a1"].copy()
+        obj_joint.location = (0.0, 0.0, -Q*-2+Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "a2a1.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
@@ -418,12 +467,11 @@ class Formula:
 
 
         for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
-
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
 
 
     def constructLink(self, A, J, helicity, rig, move, part):
@@ -433,96 +481,84 @@ class Formula:
 
         Y = 1.1838*A
 
+        template_rig = None
+        template_bname = None
         for n in rig.pose.bones:
             if n.name != "o" + str(J-2) + "b" + str(J-1):
-                # we can get the object from the pose bone
-                obj = n.id_data
-                matrix_final = obj.matrix_world @ n.matrix
+                bname = n.name
+                if template_rig is None:
+                    lnk = bpy.data.armatures.new(bname + '.data.' + helicity)
+                    lnk_rig = bpy.data.objects.new(bname + '.link.' + helicity, lnk)
+                    lnk_rig.location = mathutils.Euler((0.0, 0.0, 0.0), 'XYZ')
+                    lnk.show_names = True
+                    lnk.display_type = 'STICK'
+                    bpy.data.collections['link'].objects.link(lnk_rig)
+                    bpy.context.view_layer.objects.active = lnk_rig
+                    bpy.ops.object.editmode_toggle()
+                    link = lnk.edit_bones.new(bname)
+                    link.head = (0.0, 0.0, 0.0)
+                    link.tail = (0.0, Y, 0.0)
+                    link_head = lnk.edit_bones.new('head')
+                    link_head.head = (0.0, 0.0, 0.1)
+                    link_head.tail = (0.0, 0.0, 0.0)
+                    link_head.parent = link
+                    link_head.inherit_scale = 'NONE'
+                    link_tail = lnk.edit_bones.new('tail')
+                    link_tail.head = (0.0, Y, 0.0)
+                    link_tail.tail = (0.0, Y, -0.1)
+                    link_tail.parent = link
+                    link_tail.inherit_scale = 'NONE'
+                    bpy.ops.object.mode_set(mode='OBJECT')
+                    template_rig = lnk_rig
+                    template_bname = bname
+                else:
+                    lnk_rig = template_rig.copy()
+                    lnk = template_rig.data.copy()
+                    lnk.name = bname + '.data.' + helicity
+                    lnk_rig.name = bname + '.link.' + helicity
+                    lnk_rig.data = lnk
+                    bpy.data.collections['link'].objects.link(lnk_rig)
+                    lnk_rig.pose.bones[template_bname].name = bname
+                    for c in list(lnk_rig.pose.bones[bname].constraints):
+                        lnk_rig.pose.bones[bname].constraints.remove(c)
 
-                # Create armature and object
-                lnk = bpy.data.armatures.new(n.name[:len(n.name)]+'.data.' + helicity)
-                lnk_rig = bpy.data.objects.new(n.name[:len(n.name)]+'.link.' + helicity, lnk)
-                lnk_rig.location = mathutils.Euler((0.0, 0.0, 0.0), 'XYZ')
-
-                # rig.show_in_front = True
-                lnk.show_names = True
-                lnk.display_type = 'STICK'
-
-                bpy.data.collections['link'].objects.link(lnk_rig)
-                bpy.context.view_layer.objects.active = lnk_rig
-                bpy.context.view_layer.update()
-
-                # Create bones
-
-                # mode='EDIT'
-                bpy.ops.object.editmode_toggle()
-    
-                link = lnk.edit_bones.new(n.name[:len(n.name)])
-                link.head = (0.0, 0.0, 0.0)
-                link.tail = (0.0, Y, 0.0)
-
-                link_head = lnk.edit_bones.new('head')
-                link_head.head = (0.0, 0.0, 0.1)
-                link_head.tail = (0.0, 0.0, 0.0)
-                link_head.parent = link
-                link_head.use_inherit_scale = False
-
-                link_tail = lnk.edit_bones.new('tail')
-                link_tail.head = (0.0, Y, 0.0)
-                link_tail.tail = (0.0, Y, -0.1)
-                link_tail.parent = link
-                link_tail.use_inherit_scale = False
-
-                bpy.ops.object.mode_set(mode='OBJECT')
-
-                ob = bpy.data.objects[n.name[:len(n.name)]+'.mesh.' + move + '.' + part +'.' + helicity]
+                ob = bpy.data.objects[bname + '.mesh.' + move + '.' + part + '.' + helicity]
                 ob.location = mathutils.Euler((0.0, 0.0, 0.0), 'XYZ')
-    
-                # Give mesh object an armature modifier, using vertex groups but
-                # not envelopes
                 mod = ob.modifiers.new('MyRigModif', 'ARMATURE')
                 mod.object = lnk_rig
                 mod.use_bone_envelopes = False
                 mod.use_vertex_groups = True
 
-                # Bone constraints. Armature must be in pose mode.
-                bpy.ops.object.mode_set(mode='POSE')
- 
-                # Copy rotation constraints Base -> Tip
-                pBase = lnk_rig.pose.bones[n.name[:len(n.name)]]
+                pBase = lnk_rig.pose.bones[bname]
                 cns = pBase.constraints.new('COPY_LOCATION')
                 cns.name = 'Copy_Location'
                 cns.target = rig
-                cns.subtarget = n.name[:len(n.name)]
+                cns.subtarget = bname
                 cns.owner_space = 'WORLD'
                 cns.target_space = 'WORLD'
 
-                # Copy rotation constraints Base -> Tip
-                pBase = lnk_rig.pose.bones[n.name[:len(n.name)]]
                 cns = pBase.constraints.new('COPY_ROTATION')
                 cns.name = 'Copy_Rotation'
                 cns.target = rig
-                cns.subtarget = n.name[:len(n.name)]
+                cns.subtarget = bname
                 cns.owner_space = 'WORLD'
                 cns.target_space = 'WORLD'
 
-                # StretchTo constraint Mid -> Tip with influence 0.5
                 cns1 = pBase.constraints.new('STRETCH_TO')
                 cns1.name = 'Stretch'
                 cns1.target = rig
-                cns1.subtarget = n.name[:len(n.name)]
+                cns1.subtarget = bname
                 cns1.head_tail = 1
                 cns1.rest_length = Y
                 cns1.influence = 1
                 cns1.keep_axis = 'PLANE_Z'
                 cns1.volume = 'NO_VOLUME'
 
-                bpy.ops.object.mode_set(mode='OBJECT')
-
 
 class Finger(Formula):
     
     J = 6 #joint number
+    JOINT_LINK_SCALE_FACTOR = 0.5
 
     # Overriding
     def __init__(self, P, A, move, part, helicity, start, end, y2, y3, y4, y5):
@@ -579,16 +615,24 @@ class Finger(Formula):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A)
+
         # Configuration Linkage
-        self.configLink(self.A, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, a, b, y, o, y2, y3, y4, y5):
         
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
+
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
 
@@ -706,14 +750,22 @@ class Wrist(Formula):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(1.25*self.A*0.8)
+
         # Configuration Linkage
-        self.configLink(1.25*self.A*0.8, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(1.25*self.A*0.8, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, a, b, y, o):
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -764,6 +816,10 @@ class Wrist(Formula):
         bpy.ops.object.editmode_toggle()
 
         # Construction Linkage
+        aa[1][0] = amt.edit_bones.new('a1a0')
+        aa[1][0].head = a[1]
+        aa[1][0].tail = a[0]
+
         aa[2][1] = amt.edit_bones.new('a2a1')
         aa[2][1].head = a[2]
         aa[2][1].tail = a[1]
@@ -864,8 +920,14 @@ class Wrist(Formula):
     #   Z = -Q*2
         Z = 0.0
 
-        obj_joint = bpy.data.objects["joint.gold.000"].copy()
+        obj_joint = bpy.data.objects["joint.gold.a1a0"].copy()
         obj_joint.location = (0.0, 0.0, -Q*3+Z)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "a1a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
+        obj_joint = bpy.data.objects["joint.gold.a2a1"].copy()
+        obj_joint.location = (0.0, 0.0, -Q*-2+Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "a2a1.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
@@ -905,12 +967,11 @@ class Wrist(Formula):
         bpy.data.collections['link'].objects.link(obj_joint)
 
         for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
-
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
         
 
 class Arm(Formula):
@@ -975,14 +1036,22 @@ class Arm(Formula):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(1.25*self.A*0.8)
+
         # Configuration Linkage
-        self.configLink(1.25*self.A*0.8, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(1.25*self.A*0.8, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, a, b, y, o):
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -1079,8 +1148,14 @@ class Arm(Formula):
     #   Z = -Q*2
         Z = 0.0
 
-        obj_joint = bpy.data.objects["joint.gold.arm.a2a1"].copy()
+        obj_joint = bpy.data.objects["joint.gold.a1a0"].copy()
         obj_joint.location = (0.0, 0.0, -Q*3+Z)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "a1a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
+        obj_joint = bpy.data.objects["joint.gold.a2a1"].copy()
+        obj_joint.location = (0.0, 0.0, -Q*-2+Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "a2a1.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
@@ -1145,12 +1220,11 @@ class Arm(Formula):
 
 
         for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
-
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
 
 
 class Arm2(Arm):
@@ -1205,16 +1279,19 @@ class Arm2(Arm):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(1.25*self.A*0.8)
+
         # Configuration Linkage
-        self.configLink(1.25*self.A*0.8, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(1.25*self.A*0.8, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
        
 
 class ForeWing(Formula):
     
     J = 6 #joint number
+    JOINT_LINK_SCALE_FACTOR = 0.5
     
     # Overriding
     def __init__(self, P, A, move, part, helicity, start, end,
@@ -1264,8 +1341,10 @@ class ForeWing(Formula):
         # Configuration Movement
         self.configMovement(self.P, self.A, self.J, self.helicity, self.a, self.b, self.y, self.o, self.w)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A)
+
         # Construction Movement
-        self.constructMovement(self.J, self.helicity, self.amt, self.rig, self.a, self.b, self.y, self.o, self.w)
+        self.constructMovement(self.A, joint_link_scale, self.J, self.helicity, self.amt, self.rig, self.a, self.b, self.y, self.o, self.w)
  
         # Parent set disciple to master      
         self.setParent(self.helicity, self.move, self.rig,
@@ -1275,13 +1354,19 @@ class ForeWing(Formula):
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
         # Configuration Linkage
-        self.configLink(self.A * 1, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A * 1, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
     
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, helicity, a, b, y, o, w):
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -1342,7 +1427,7 @@ class ForeWing(Formula):
         w[5] = mathutils.Euler((-1.23878/0.276443*A, -2.60756/0.276443*A, -5.02811/0.276443* A * H), 'XYZ')
         print ("w5 =", w[5])
 
-    def constructMovement(self, J, helicity, amt, rig, a, b, y, o, w):
+    def constructMovement(self, A, joint_link_scale, J, helicity, amt, rig, a, b, y, o, w):
 
         # Linkages
         aa = [[0 for i in range(4)] for j in range(4)] # Link α(i) - α(j)
@@ -1370,6 +1455,10 @@ class ForeWing(Formula):
         bpy.ops.object.editmode_toggle()
 
         # Construction Linkage
+        aa[1][0] = amt.edit_bones.new('a1a0')
+        aa[1][0].head = a[1]
+        aa[1][0].tail = a[0]
+
         aa[2][1] = amt.edit_bones.new('a2a1')
         aa[2][1].head = a[2]
         aa[2][1].tail = a[1]
@@ -1480,9 +1569,15 @@ class ForeWing(Formula):
         fulcrum_y4_tail.parent = fulcrum_y4
     
 
+        # fulcrum gimbal 0 y-axis
+        g_0_y = amt.edit_bones.new('g_0.y')
+        g_0_y.head = w[4]
+        g_0_y.tail = mathutils.Euler((w[4].x, w[4].y + 0.4414, w[4].z), 'XYZ')
+        g_0_y.parent = aa[2][1]
+
         # fulcrum gimbal 1 y-axis
         g_1_y = amt.edit_bones.new('g_1.y')
-        g_1_y.head = mathutils.Euler((w[4].x, y[4].y + 0.7504, w[4].z), 'XYZ')
+        g_1_y.head = mathutils.Euler((w[4].x, w[4].y + 0.7504, w[4].z), 'XYZ')
         g_1_y.tail = w[4]
         g_1_y.parent = aa[2][1]
 
@@ -1504,6 +1599,22 @@ class ForeWing(Formula):
 #        g_4_z.head = w[5]
 #        g_4_z.tail = w[6]
 #        g_4_z.parent = g_2_x
+
+        Q = (0.18648+0.146446)*A
+        Z = 0.0
+
+        joint_link_ratio = (joint_link_scale / A) if abs(A) > 1e-9 else 1.0
+
+        # fulcrum g0 to a0
+        ga0 = amt.edit_bones.new('g0a0')
+        ga0.head = mathutils.Euler((w[4].x, w[4].y + 0.4414 * joint_link_ratio, w[4].z), 'XYZ')
+
+        if helicity == 'right':
+            ga0.tail = mathutils.Euler((a[0].x, a[0].y, a[0].z - (Q*3.5+Z) * joint_link_ratio), 'XYZ')
+        else:
+            ga0.tail = mathutils.Euler((a[0].x, a[0].y, a[0].z - (Q*-3.5+Z) * joint_link_ratio), 'XYZ')
+
+        ga0.parent = g_0_y
 
         # all bones select
 
@@ -1679,12 +1790,14 @@ class ForeWing(Formula):
 
 #        obj_joint = bpy.data.objects["joint.gold.000"].copy()
 
-        if helicity == 'right':
-            obj_joint = bpy.data.objects["joint.gold.forewing.a2a1.L"].copy()
-        else:
-            obj_joint = bpy.data.objects["joint.gold.forewing.a2a1.R"].copy()
-
+        obj_joint = bpy.data.objects["joint.gold.a1a0"].copy()
         obj_joint.location = (0.0, 0.0, -Q*3+Z)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "a1a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
+        obj_joint = bpy.data.objects["joint.gold.a2a1"].copy()
+        obj_joint.location = (0.0, 0.0, -Q*-2+Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "a2a1.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
@@ -1761,6 +1874,12 @@ class ForeWing(Formula):
         obj_joint.name = "g_y3y4.z.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
         
+        obj_joint = bpy.data.objects["joint.gold.g_0.y"].copy()
+        obj_joint.location = (0.0, 0.0, 0.0)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "g_0.y.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
         obj_joint = bpy.data.objects["joint.green.g_1.y.001"].copy()
         obj_joint.location = (0.0, 0.0, 0.0)
         obj_joint.scale = (A, A, A)
@@ -1779,13 +1898,18 @@ class ForeWing(Formula):
         obj_joint.name = "g_3.z.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
 
-        for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
+        obj_joint = bpy.data.objects["joint.gold.g0a0"].copy()
+        obj_joint.location = (0.0, 0.0, 0.0)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "g0a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
 
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+        for ob in data.collections['link'].objects:
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
 
     def constructLink(self, A, J, helicity, rig, move, part):
 
@@ -1794,93 +1918,78 @@ class ForeWing(Formula):
 
         Y = 1.1838*A
 
+        template_rig = None
+        template_bname = None
         for n in rig.pose.bones:
-
             if n.name != "y3o3":
-#            if n.name != "o" + str(J-2) + "b" + str(J-1):
-                # we can get the object from the pose bone
-                obj = n.id_data
-                matrix_final = obj.matrix_world @ n.matrix
+                bname = n.name
+                if template_rig is None:
+                    lnk = bpy.data.armatures.new(bname + '.data.' + helicity)
+                    lnk_rig = bpy.data.objects.new(bname + '.link.' + helicity, lnk)
+                    lnk_rig.location = mathutils.Euler((0.0, 0.0, 0.0), 'XYZ')
+                    lnk.show_names = True
+                    lnk.display_type = 'STICK'
+                    bpy.data.collections['link'].objects.link(lnk_rig)
+                    bpy.context.view_layer.objects.active = lnk_rig
+                    bpy.ops.object.editmode_toggle()
+                    link = lnk.edit_bones.new(bname)
+                    link.head = (0.0, 0.0, 0.0)
+                    link.tail = (0.0, Y, 0.0)
+                    link_head = lnk.edit_bones.new('head')
+                    link_head.head = (0.0, 0.0, 0.1)
+                    link_head.tail = (0.0, 0.0, 0.0)
+                    link_head.parent = link
+                    link_head.inherit_scale = 'NONE'
+                    link_tail = lnk.edit_bones.new('tail')
+                    link_tail.head = (0.0, Y, 0.0)
+                    link_tail.tail = (0.0, Y, -0.1)
+                    link_tail.parent = link
+                    link_tail.inherit_scale = 'NONE'
+                    bpy.ops.object.mode_set(mode='OBJECT')
+                    template_rig = lnk_rig
+                    template_bname = bname
+                else:
+                    lnk_rig = template_rig.copy()
+                    lnk = template_rig.data.copy()
+                    lnk.name = bname + '.data.' + helicity
+                    lnk_rig.name = bname + '.link.' + helicity
+                    lnk_rig.data = lnk
+                    bpy.data.collections['link'].objects.link(lnk_rig)
+                    lnk_rig.pose.bones[template_bname].name = bname
+                    for c in list(lnk_rig.pose.bones[bname].constraints):
+                        lnk_rig.pose.bones[bname].constraints.remove(c)
 
-                # Create armature and object
-                lnk = bpy.data.armatures.new(n.name[:len(n.name)]+'.data.' + helicity)
-                lnk_rig = bpy.data.objects.new(n.name[:len(n.name)]+'.link.' + helicity, lnk)
-                lnk_rig.location = mathutils.Euler((0.0, 0.0, 0.0), 'XYZ')
-
-                # rig.show_in_front = True
-                lnk.show_names = True
-                lnk.display_type = 'STICK'
-
-                bpy.data.collections['link'].objects.link(lnk_rig)
-                bpy.context.view_layer.objects.active = lnk_rig
-                bpy.context.view_layer.update()
-
-                # Create bones
-
-                # mode='EDIT'
-                bpy.ops.object.editmode_toggle()
-    
-                link = lnk.edit_bones.new(n.name[:len(n.name)])
-                link.head = (0.0, 0.0, 0.0)
-                link.tail = (0.0, Y, 0.0)
-
-                link_head = lnk.edit_bones.new('head')
-                link_head.head = (0.0, 0.0, 0.1)
-                link_head.tail = (0.0, 0.0, 0.0)
-                link_head.parent = link
-                link_head.use_inherit_scale = False
-
-                link_tail = lnk.edit_bones.new('tail')
-                link_tail.head = (0.0, Y, 0.0)
-                link_tail.tail = (0.0, Y, -0.1)
-                link_tail.parent = link
-                link_tail.use_inherit_scale = False
-
-                bpy.ops.object.mode_set(mode='OBJECT')
-
-                ob = bpy.data.objects[n.name[:len(n.name)]+'.mesh.' + move + '.' + part +'.' + helicity]
+                ob = bpy.data.objects[bname + '.mesh.' + move + '.' + part + '.' + helicity]
                 ob.location = mathutils.Euler((0.0, 0.0, 0.0), 'XYZ')
-    
-                # Give mesh object an armature modifier, using vertex groups but
-                # not envelopes
                 mod = ob.modifiers.new('MyRigModif', 'ARMATURE')
                 mod.object = lnk_rig
                 mod.use_bone_envelopes = False
                 mod.use_vertex_groups = True
 
-                # Bone constraints. Armature must be in pose mode.
-                bpy.ops.object.mode_set(mode='POSE')
- 
-                # Copy rotation constraints Base -> Tip
-                pBase = lnk_rig.pose.bones[n.name[:len(n.name)]]
+                pBase = lnk_rig.pose.bones[bname]
                 cns = pBase.constraints.new('COPY_LOCATION')
                 cns.name = 'Copy_Location'
                 cns.target = rig
-                cns.subtarget = n.name[:len(n.name)]
+                cns.subtarget = bname
                 cns.owner_space = 'WORLD'
                 cns.target_space = 'WORLD'
 
-                # Copy rotation constraints Base -> Tip
-                pBase = lnk_rig.pose.bones[n.name[:len(n.name)]]
                 cns = pBase.constraints.new('COPY_ROTATION')
                 cns.name = 'Copy_Rotation'
                 cns.target = rig
-                cns.subtarget = n.name[:len(n.name)]
+                cns.subtarget = bname
                 cns.owner_space = 'WORLD'
                 cns.target_space = 'WORLD'
 
-                # StretchTo constraint Mid -> Tip with influence 0.5
                 cns1 = pBase.constraints.new('STRETCH_TO')
                 cns1.name = 'Stretch'
                 cns1.target = rig
-                cns1.subtarget = n.name[:len(n.name)]
+                cns1.subtarget = bname
                 cns1.head_tail = 1
                 cns1.rest_length = Y
                 cns1.influence = 1
                 cns1.keep_axis = 'PLANE_Z'
                 cns1.volume = 'NO_VOLUME'
-
-                bpy.ops.object.mode_set(mode='OBJECT')
 
 
 class Neck(Formula):
@@ -1935,14 +2044,22 @@ class Neck(Formula):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A*0.4)
+
         # Configuration Linkage
-        self.configLink(self.A*0.4, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A*0.4, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, a, b, y, o):
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -1998,6 +2115,10 @@ class Neck(Formula):
         bpy.ops.object.editmode_toggle()
 
         # Construction Linkage
+        aa[1][0] = amt.edit_bones.new('a1a0')
+        aa[1][0].head = a[1]
+        aa[1][0].tail = a[0]
+
         aa[2][1] = amt.edit_bones.new('a2a1')
         aa[2][1].head = a[2]
         aa[2][1].tail = a[1]
@@ -2066,8 +2187,14 @@ class Neck(Formula):
     #   Z = -Q*2
         Z = 0.0
 
-        obj_joint = bpy.data.objects["joint.gold.000"].copy()
+        obj_joint = bpy.data.objects["joint.gold.a1a0"].copy()
         obj_joint.location = (0.0, 0.0, -Q*3+Z)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "a1a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
+        obj_joint = bpy.data.objects["joint.gold.a2a1"].copy()
+        obj_joint.location = (0.0, 0.0, -Q*-2+Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "a2a1.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
@@ -2114,12 +2241,11 @@ class Neck(Formula):
         bpy.data.collections['link'].objects.link(obj_joint)
 
         for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
-
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
 
 
 class RightShoulder(Formula):
@@ -2185,14 +2311,22 @@ class RightShoulder(Formula):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A*0.6)
+
         # Configuration Linkage
-        self.configLink(self.A*0.6, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A*0.6, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, a, b, y, o):
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -2280,8 +2414,14 @@ class RightShoulder(Formula):
     #   Z = -Q*2
         Z = 0.0
 
-        obj_joint = bpy.data.objects["joint.gold.000"].copy()
+        obj_joint = bpy.data.objects["joint.gold.a1a0"].copy()
         obj_joint.location = (0.0, 0.0, -Q*0+Z)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "a1a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
+        obj_joint = bpy.data.objects["joint.gold.a2a1"].copy()
+        obj_joint.location = (0.0, 0.0, -Q*-5+Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "a2a1.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
@@ -2352,11 +2492,7 @@ class RightShoulder(Formula):
 
                 if n == 2:
                     
-                    if part == 'left-shoulder':
-                        # Pattern 2 of yo
-                        obj_joint = bpy.data.objects["joint.copper.shoulder.y3o3.L"].copy()
-                    else :
-                        obj_joint = bpy.data.objects["joint.copper.shoulder.y3o3.R"].copy()
+                    obj_joint = bpy.data.objects["joint.copper.001"].copy()
                         
                     obj_joint.location = (0.0, 0.0, -Q + Q*((n+1) % 2)*4 +Z)
                     obj_joint.scale = (A, A, A)
@@ -2379,12 +2515,11 @@ class RightShoulder(Formula):
 
 
         for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
-
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
 
 
 class LeftShoulder(RightShoulder):
@@ -2450,14 +2585,22 @@ class LeftShoulder(RightShoulder):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A*0.6)
+
         # Configuration Linkage
-        self.configLink(self.A*0.6, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A*0.6, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, a, b, y, o):
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -2576,14 +2719,22 @@ class Costa(Formula):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(1.25*self.A*0.4)
+
         # Configuration Linkage
-        self.configLink(1.25*self.A*0.4, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(1.25*self.A*0.4, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, a, b, y, o):
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -2642,6 +2793,10 @@ class Costa(Formula):
         bpy.ops.object.editmode_toggle()
 
         # Construction Linkage
+        aa[1][0] = amt.edit_bones.new('a1a0')
+        aa[1][0].head = a[1]
+        aa[1][0].tail = a[0]
+
         aa[2][1] = amt.edit_bones.new('a2a1')
         aa[2][1].head = a[2]
         aa[2][1].tail = a[1]
@@ -2803,8 +2958,14 @@ class Costa(Formula):
     #   Z = -Q*2
         Z = 0.0
 
-        obj_joint = bpy.data.objects["joint.gold.000"].copy()
+        obj_joint = bpy.data.objects["joint.gold.a1a0"].copy()
         obj_joint.location = (0.0, 0.0, -Q*3+Z)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "a1a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
+        obj_joint = bpy.data.objects["joint.gold.a2a1"].copy()
+        obj_joint.location = (0.0, 0.0, -Q*-2+Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "a2a1.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
@@ -2844,7 +3005,7 @@ class Costa(Formula):
         bpy.data.collections['link'].objects.link(obj_joint)
 
         # Pattern 1 of ob
-        obj_joint = bpy.data.objects["joint.blue.costa.001"].copy()
+        obj_joint = bpy.data.objects["joint.blue.001"].copy()
         obj_joint.location = (0.0, 0.0, -Q*2 + Q*(n % 2)*6 +Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "o"+str(n)+"b"+str(n+1)+".mesh." + move + '.' + part +'.' + helicity
@@ -2867,12 +3028,11 @@ class Costa(Formula):
         bpy.data.collections['link'].objects.link(obj_joint)
 
         for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
-
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
 
 
 class Spine(Formula):
@@ -2947,14 +3107,22 @@ class Spine(Formula):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(1.25*self.A*0.6)
+
         # Configuration Linkage
-        self.configLink(1.25*self.A*0.6, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(1.25*self.A*0.6, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, a, b, y, o):
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -3097,8 +3265,14 @@ class Spine(Formula):
     #   Z = -Q*2
         Z = 0.0
 
-        obj_joint = bpy.data.objects["joint.gold.spine.a2a1"].copy()
+        obj_joint = bpy.data.objects["joint.gold.a1a0"].copy()
         obj_joint.location = (0.0, 0.0, -Q*3+Z)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "a1a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
+        obj_joint = bpy.data.objects["joint.gold.a2a1"].copy()
+        obj_joint.location = (0.0, 0.0, -Q*-2+Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "a2a1.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
@@ -3181,12 +3355,11 @@ class Spine(Formula):
         bpy.data.collections['link'].objects.link(obj_joint)
 
         for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
-
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
 
 
 
@@ -3252,14 +3425,22 @@ class LeftIlium(Formula):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A*0.6)
+
         # Configuration Linkage
-        self.configLink(self.A*0.6, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A*0.6, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, a, b, y, o):
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -3347,8 +3528,14 @@ class LeftIlium(Formula):
     #   Z = -Q*2
         Z = 0.0
 
-        obj_joint = bpy.data.objects["joint.gold.ilium.a2a1.001"].copy()
+        obj_joint = bpy.data.objects["joint.gold.a1a0"].copy()
         obj_joint.location = (0.0, 0.0, -Q*0+Z)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "a1a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
+        obj_joint = bpy.data.objects["joint.gold.a2a1"].copy()
+        obj_joint.location = (0.0, 0.0, -Q*-5+Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "a2a1.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
@@ -3386,11 +3573,7 @@ class LeftIlium(Formula):
 
                 elif n == 3:
                     
-                    if part == 'ilium-left':
-                        obj_joint = bpy.data.objects["joint.green.ilium.b3y3.L"].copy()
-
-                    else:
-                        obj_joint = bpy.data.objects["joint.green.ilium.b3y3.R"].copy()
+                    obj_joint = bpy.data.objects["joint.green.001"].copy()
                     
                     obj_joint.location = (0.0, 0.0, -Q + Q*((n+1) % 2)*4 +Z)
                     obj_joint.scale = (A, A, A)
@@ -3445,12 +3628,11 @@ class LeftIlium(Formula):
 
 
         for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
-
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
 
 
 class RightIlium(LeftIlium):
@@ -3515,14 +3697,22 @@ class RightIlium(LeftIlium):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A*0.6)
+
         # Configuration Linkage
-        self.configLink(self.A*0.6, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A*0.6, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, a, b, y, o):
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -3569,6 +3759,7 @@ class RightIlium(LeftIlium):
 class HindWing(ForeWing):
     
     J = 6 #joint number
+    JOINT_LINK_SCALE_FACTOR = 0.5
     
     # Overriding
     def __init__(self, P, A, move, part, helicity, start, end,
@@ -3618,8 +3809,10 @@ class HindWing(ForeWing):
         # Configuration Movement
         self.configMovement(self.P, self.A, self.J, self.helicity, self.a, self.b, self.y, self.o, self.w)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A)
+
         # Construction Movement
-        self.constructMovement(self.J, self.helicity, self.amt, self.rig, self.a, self.b, self.y, self.o, self.w)
+        self.constructMovement(self.A, joint_link_scale, self.J, self.helicity, self.amt, self.rig, self.a, self.b, self.y, self.o, self.w)
  
         # Parent set disciple to master      
         self.setParent(self.helicity, self.move, self.rig,
@@ -3629,15 +3822,21 @@ class HindWing(ForeWing):
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
         # Configuration Linkage
-        self.configLink(self.A * 1, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A * 1, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, helicity, a, b, y, o, w):
         
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
+
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
 
@@ -3697,7 +3896,7 @@ class HindWing(ForeWing):
         w[5] = mathutils.Euler((-0.933934/0.276443*A, -2.41649/0.276443*A, -6.05221/0.276443* A * H), 'XYZ')
         print ("w5 =", w[5])
 
-    def constructMovement(self, J, helicity, amt, rig, a, b, y, o, w):
+    def constructMovement(self, A, joint_link_scale, J, helicity, amt, rig, a, b, y, o, w):
 
         # Linkages
         aa = [[0 for i in range(4)] for j in range(4)] # Link α(i) - α(j)
@@ -3725,6 +3924,10 @@ class HindWing(ForeWing):
         bpy.ops.object.editmode_toggle()
 
         # Construction Linkage
+        aa[1][0] = amt.edit_bones.new('a1a0')
+        aa[1][0].head = a[1]
+        aa[1][0].tail = a[0]
+
         aa[2][1] = amt.edit_bones.new('a2a1')
         aa[2][1].head = a[2]
         aa[2][1].tail = a[1]
@@ -3835,9 +4038,15 @@ class HindWing(ForeWing):
         fulcrum_y4_tail.parent = fulcrum_y4
     
 
+        # fulcrum gimbal 0 y-axis
+        g_0_y = amt.edit_bones.new('g_0.y')
+        g_0_y.head = w[4]
+        g_0_y.tail = mathutils.Euler((w[4].x, w[4].y + 0.4414, w[4].z), 'XYZ')
+        g_0_y.parent = aa[2][1]
+
         # fulcrum gimbal 1 y-axis
         g_1_y = amt.edit_bones.new('g_1.y')
-        g_1_y.head = mathutils.Euler((w[4].x, y[4].y + 0.7504, w[4].z), 'XYZ')
+        g_1_y.head = mathutils.Euler((w[4].x, w[4].y + 0.7504, w[4].z), 'XYZ')
         g_1_y.tail = w[4]
         g_1_y.parent = aa[2][1]
 
@@ -3859,6 +4068,22 @@ class HindWing(ForeWing):
 #        g_4_z.head = w[5]
 #        g_4_z.tail = w[6]
 #        g_4_z.parent = g_2_x
+
+        Q = (0.18648+0.146446)*A
+        Z = 0.0
+
+        joint_link_ratio = (joint_link_scale / A) if abs(A) > 1e-9 else 1.0
+
+        # fulcrum g0 to a0
+        ga0 = amt.edit_bones.new('g0a0')
+        ga0.head = mathutils.Euler((w[4].x, w[4].y + 0.4414 * joint_link_ratio, w[4].z), 'XYZ')
+
+        if helicity == 'right':
+            ga0.tail = mathutils.Euler((a[0].x, a[0].y, a[0].z - (Q*3.5+Z) * joint_link_ratio), 'XYZ')
+        else:
+            ga0.tail = mathutils.Euler((a[0].x, a[0].y, a[0].z - (Q*-3.5+Z) * joint_link_ratio), 'XYZ')
+
+        ga0.parent = g_0_y
 
         # all bones select
 
@@ -3995,12 +4220,14 @@ class HindWing(ForeWing):
 
 #        obj_joint = bpy.data.objects["joint.gold.000"].copy()
 
-        if helicity == 'right':
-            obj_joint = bpy.data.objects["joint.gold.hindwing.a2a1.L"].copy()
-        else:
-            obj_joint = bpy.data.objects["joint.gold.hindwing.a2a1.R"].copy()
-
+        obj_joint = bpy.data.objects["joint.gold.a1a0"].copy()
         obj_joint.location = (0.0, 0.0, -Q*3+Z)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "a1a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
+        obj_joint = bpy.data.objects["joint.gold.a2a1"].copy()
+        obj_joint.location = (0.0, 0.0, -Q*-2+Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "a2a1.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
@@ -4077,6 +4304,12 @@ class HindWing(ForeWing):
         obj_joint.name = "g_y3y4.z.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
         
+        obj_joint = bpy.data.objects["joint.gold.g_0.y"].copy()
+        obj_joint.location = (0.0, 0.0, 0.0)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "g_0.y.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
         obj_joint = bpy.data.objects["joint.green.g_1.y.001"].copy()
         obj_joint.location = (0.0, 0.0, 0.0)
         obj_joint.scale = (A, A, A)
@@ -4095,13 +4328,18 @@ class HindWing(ForeWing):
         obj_joint.name = "g_3.z.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
 
-        for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
+        obj_joint = bpy.data.objects["joint.gold.g0a0"].copy()
+        obj_joint.location = (0.0, 0.0, 0.0)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "g0a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
 
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+        for ob in data.collections['link'].objects:
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
         
         
 class Legs(Formula):
@@ -4171,11 +4409,13 @@ class Legs(Formula):
         # Construction Rotation
 #        self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A)
+
         # Configuration Linkage
-        self.configLink(self.A, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, a, b, y, o, w, gimbal_b, gimbal_y):
@@ -4376,12 +4616,11 @@ class Legs(Formula):
         bpy.data.collections['link'].objects.link(obj_joint)
 
         for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
-
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
         
         
 class Sacrum(Formula):
@@ -4448,14 +4687,22 @@ class Sacrum(Formula):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A)
+
         # Configuration Linkage
-        self.configLink(self.A, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
     # Overriding Configuration Movement
     def configMovement(self, P, A, J, a, b, y, o):
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -4506,6 +4753,10 @@ class Sacrum(Formula):
         bpy.ops.object.editmode_toggle()
 
         # Construction Linkage
+        aa[1][0] = amt.edit_bones.new('a1a0')
+        aa[1][0].head = a[1]
+        aa[1][0].tail = a[0]
+
         aa[2][1] = amt.edit_bones.new('a2a1')
         aa[2][1].head = a[2]
         aa[2][1].tail = a[1]
@@ -4606,8 +4857,14 @@ class Sacrum(Formula):
     #   Z = -Q*2
         Z = 0.0
 
-        obj_joint = bpy.data.objects["joint.gold.000"].copy()
+        obj_joint = bpy.data.objects["joint.gold.a1a0"].copy()
         obj_joint.location = (0.0, 0.0, -Q*3+Z)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "a1a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
+        obj_joint = bpy.data.objects["joint.gold.a2a1"].copy()
+        obj_joint.location = (0.0, 0.0, -Q*-2+Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "a2a1.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
@@ -4647,12 +4904,11 @@ class Sacrum(Formula):
         bpy.data.collections['link'].objects.link(obj_joint)
 
         for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
-
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
         
 
 class Foot(Sacrum):
@@ -4713,11 +4969,13 @@ class Foot(Sacrum):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A*0.7)
+
         # Configuration Linkage
-        self.configLink(self.A*0.7, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A*0.7, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
     # Parent set disciple to master        
     def setParent(self, helicity, move, rig, disciple):
@@ -4772,14 +5030,15 @@ class Footwork(Formula):
         self.rig = bpy.data.objects.new(move + '.' + part + '.' + helicity, self.amt)
 
         # Joints
-        self.a = [0 for i in range(4)] # Joint α
+        self.a = [0 for i in range(3)] # Joint α
         self.b = [0 for i in range(self.J)] # Joint β
         self.y = [0 for i in range(self.J)] # Joint γ
         self.o = [0 for i in range(self.J)] # Joint δ
         self.w = [0 for i in range(self.J+1)] # Joint ω
+        self.e = [0 for i in range(3)] # Joint ε
 
         # Configuration Movement
-        self.configMovement(self.P, self.A, self.J, self.helicity, self.a, self.b, self.y, self.o, self.w)
+        self.configMovement(self.P, self.A, self.J, self.helicity, self.a, self.b, self.y, self.o, self.w, self.e)
 
         # Construction Movement
         self.constructMovement(self.J, self.helicity, self.amt, self.rig, self.a, self.b, self.y, self.o, self.w)
@@ -4787,20 +5046,32 @@ class Footwork(Formula):
         # Construction Rotation
         self.configRotation(self.rig, self.interval, self.frame_start, self.frame_end, self.start, self.end)
 
+        joint_link_scale = self.resolveJointLinkScale(self.A * 1)
+
         # Configuration Linkage
-        self.configLink(self.A * 1, self.J, self.helicity, self.rig, self.move, self.part)
+        self.configLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
         # Construction Linkage
-        self.constructLink(self.A * 1, self.J, self.helicity, self.rig, self.move, self.part)
+        self.constructLink(joint_link_scale, self.J, self.helicity, self.rig, self.move, self.part)
 
 
     # Overriding Configuration Movement
-    def configMovement(self, P, A, J, helicity, a, b, y, o, w):
+    def configMovement(self, P, A, J, helicity, a, b, y, o, w, e=None):
         
-        mat_a = [0 for i in range(4)] # Joint α matrix
+        mat_a = [0 for i in range(3)] # Joint α matrix
         mat_b = [0 for i in range(self.J)] # Joint β matrix
         mat_y = [0 for i in range(self.J)] # Joint γ matrix
         mat_o = [0 for i in range(self.J)] # Joint δ matrix
+        mat_e = [0 for i in range(3)] # Joint ε matrix
+        if e is None:
+            e = [0 for i in range(3)]
+
+        # a[0] (on the extension line of a[2]->a[1] (aa[2][1]), length equal to ab[1][1])
+        len_a2_a1 = sqrt((P - A)**2 + (2 * A)**2)
+        len_ab11 = abs(A + P)
+        a[0] = mathutils.Euler((P + ((P - A) / len_a2_a1) * len_ab11, A + ((2 * A) / len_a2_a1) * len_ab11, 0.0), 'XYZ')
+        print ("a0 =", a[0])
+        mat_a[0] = Matrix.Translation(a[0])
 
         a[1] = mathutils.Euler((P, A, 0.0), 'XYZ')
         print ("a1 =", a[1])
@@ -4819,40 +5090,40 @@ class Footwork(Formula):
         D = C * sqrt (2)
         E = C + D
 
-        a[0] = mathutils.Euler((-A - E + (D * 0.5), -A - (D * 0.5), 0.0), 'XYZ')
-        print ("a0 =", a[0])
-        mat_a[0] = Matrix.Translation(a[0])
+        e[1] = mathutils.Euler((-A - E + (D * 0.5), -A - (D * 0.5), 0.0), 'XYZ')
+        print ("e1 =", e[1])
+        mat_e[1] = Matrix.Translation(e[1])
 
-        a[3] = mathutils.Euler((0-a[0].x, 0-a[0].y, 0-a[0].z), 'XYZ')
-        print ("a3 =", a[3])
-        mat_a[3] = Matrix.Translation(a[3]) 
+        e[2] = mathutils.Euler((0-e[1].x, 0-e[1].y, 0-e[1].z), 'XYZ')
+        print ("e2 =", e[2])
+        mat_e[2] = Matrix.Translation(e[2])
 
         y[1] = mathutils.Euler((-A, -A, 0.0), 'XYZ')
         print ("y1 =", y[1])
 
 ### pattern A
 
-        b[2] = mathutils.Euler((a[0].x + E + (A * 2), a[0].y + (A * 2), 0.0), 'XYZ')
+        b[2] = mathutils.Euler((e[1].x + E + (A * 2), e[1].y + (A * 2), 0.0), 'XYZ')
         print ("b2 =", b[2])
         mat_b[2] = Matrix.Translation(b[2])
 
-        b[3] = mathutils.Euler((a[0].x + E - (D * 0.5), a[0].y - (A * 2), 0.0), 'XYZ')
+        b[3] = mathutils.Euler((e[1].x + E - (D * 0.5), e[1].y - (A * 2), 0.0), 'XYZ')
         print ("b3 =", b[3])
         mat_b[3] = Matrix.Translation(b[3])
         
-        y[2] = mathutils.Euler((a[0].x + E, a[0].y, 0.0), 'XYZ')
+        y[2] = mathutils.Euler((e[1].x + E, e[1].y, 0.0), 'XYZ')
         print ("y2 =", y[2])
         mat_y[2] = Matrix.Translation(y[2])
 
-        y[3] = mathutils.Euler((a[0].x + E - (D * 0.5), a[0].y - (D * 0.5), 0.0), 'XYZ')
+        y[3] = mathutils.Euler((e[1].x + E - (D * 0.5), e[1].y - (D * 0.5), 0.0), 'XYZ')
         print ("y3 =", y[3])
         mat_y[3] = Matrix.Translation(y[3])
 
-        o[2] = mathutils.Euler((a[0].x + E + (A * 2), a[0].y - (A * 2), 0.0), 'XYZ')
+        o[2] = mathutils.Euler((e[1].x + E + (A * 2), e[1].y - (A * 2), 0.0), 'XYZ')
         print ("o2 =", o[2])
         mat_o[2] = Matrix.Translation(o[2])
         
-        o[3] = mathutils.Euler((a[0].x + E - (D * 0.5) - (A * 2), a[0].y - (D * 0.5) - (A * 2), 0.0), 'XYZ')
+        o[3] = mathutils.Euler((e[1].x + E - (D * 0.5) - (A * 2), e[1].y - (D * 0.5) - (A * 2), 0.0), 'XYZ')
         print ("o3 =", o[3])
         mat_o[3] = Matrix.Translation(o[3])
 
@@ -4866,7 +5137,7 @@ class Footwork(Formula):
 
         for j in range(2, J - 2):
 
-            mat_y[j + 2] = mat_a[0] @ org_rot_mat @ rot_mat @ mat_a[3] @ mat_y[j]
+            mat_y[j + 2] = mat_e[1] @ org_rot_mat @ rot_mat @ mat_e[2] @ mat_y[j]
 
 #            obj.matrix_world = mat_y[j + 2]
             # extract components back out of the matrix
@@ -4874,7 +5145,7 @@ class Footwork(Formula):
             y[j + 2] = mathutils.Euler(loc, 'XYZ')
             print("y"+str(j + 2)+" = ", y[j + 2], rot, sca)
 
-            mat_b[j + 2] = mat_a[0] @ org_rot_mat @ rot_mat @ mat_a[3] @ mat_b[j]
+            mat_b[j + 2] = mat_e[1] @ org_rot_mat @ rot_mat @ mat_e[2] @ mat_b[j]
 
 
     def constructMovement(self, J, helicity, amt, rig, a, b, y, o, w):
@@ -4905,6 +5176,10 @@ class Footwork(Formula):
         bpy.ops.object.editmode_toggle()
 
         # Construction Linkage
+        aa[1][0] = amt.edit_bones.new('a1a0')
+        aa[1][0].head = a[1]
+        aa[1][0].tail = a[0]
+
         aa[2][1] = amt.edit_bones.new('a2a1')
         aa[2][1].head = a[2]
         aa[2][1].tail = a[1]
@@ -5008,8 +5283,14 @@ class Footwork(Formula):
 
 #        obj_joint = bpy.data.objects["joint.gold.000"].copy()
 
-        obj_joint = bpy.data.objects["joint.gold.000"].copy()
+        obj_joint = bpy.data.objects["joint.gold.a1a0"].copy()
         obj_joint.location = (0.0, 0.0, -Q*3+Z)
+        obj_joint.scale = (A, A, A)
+        obj_joint.name = "a1a0.mesh." + move + '.' + part +'.' + helicity
+        bpy.data.collections['link'].objects.link(obj_joint)
+
+        obj_joint = bpy.data.objects["joint.gold.a2a1"].copy()
+        obj_joint.location = (0.0, 0.0, -Q*-2+Z)
         obj_joint.scale = (A, A, A)
         obj_joint.name = "a2a1.mesh." + move + '.' + part +'.' + helicity
         bpy.data.collections['link'].objects.link(obj_joint)
@@ -5073,12 +5354,11 @@ class Footwork(Formula):
         bpy.data.collections['link'].objects.link(obj_joint)
 
         for ob in data.collections['link'].objects:
-            if "mesh" in ob.name:
-                ob.select_set(state = True, view_layer = None)
-
-        bpy.ops.object.make_single_user(type='SELECTED_OBJECTS', object=True, obdata=True, material=True, animation=True)
-        bpy.context.scene.cursor.location = (0.0, 0.0, 0.0)
-        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+            if "mesh" in ob.name and ob.data.users > 1:
+                ob.data = ob.data.copy()
+                if ob.location.length_squared > 0.0:
+                    ob.data.transform(mathutils.Matrix.Translation((ob.location.x / ob.scale.x, ob.location.y / ob.scale.y, ob.location.z / ob.scale.z)))
+                    ob.location = (0.0, 0.0, 0.0)
 
 
 def formula():
@@ -6013,6 +6293,155 @@ def footwork():
     footwork.rig.rotation_euler = mathutils.Euler((math.radians(0), math.radians(0), math.radians(-55.092)), 'XYZ')
 
 
+
+class ParentConnector:
+    """Connects parent bones to child origins with an explicit bone and joint.cpb mesh."""
+
+    def __init__(self, pairs=None, A=0.25):
+
+        if bpy.context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+
+        bpy.context.view_layer.update()
+
+        self.A = A * 0.5
+        self.Y = 1.1838 * A
+        self.link_col = bpy.data.collections['link']
+
+        if pairs is None:
+            pairs = [
+                (ob.parent.name, ob.name)
+                for ob in bpy.data.collections['movement'].objects
+                if ob.parent and ob.parent_type == 'BONE' and ob.parent_bone
+            ]
+
+        for parent_name, child_name in pairs:
+            parent_rig = bpy.data.objects.get(parent_name)
+            child_obj = bpy.data.objects.get(child_name)
+            if not parent_rig or not child_obj:
+                continue
+            if child_obj.parent != parent_rig or child_obj.parent_type != 'BONE':
+                continue
+
+            bname = self.addBone(parent_rig, child_obj)
+            if not bname:
+                continue
+
+            ob = self.configLink(bname)
+            self.constructLink(parent_rig, bname, ob)
+
+    def addBone(self, parent_rig, child_obj):
+
+        pbone_name = child_obj.parent_bone
+        pbone = parent_rig.pose.bones.get(pbone_name)
+        if not pbone:
+            return None
+
+        child_origin_posed = parent_rig.matrix_world.inverted() @ child_obj.matrix_world.translation
+        child_origin_rest = pbone.bone.matrix_local @ (pbone.matrix.inverted() @ child_origin_posed)
+
+        bpy.ops.object.select_all(action='DESELECT')
+        parent_rig.select_set(state=True)
+        bpy.context.view_layer.objects.active = parent_rig
+        bpy.ops.object.mode_set(mode='EDIT')
+
+        edit_bones = parent_rig.data.edit_bones
+        parent_ebone = edit_bones.get(pbone_name)
+        created_bname = None
+        if parent_ebone:
+            head = parent_ebone.tail.copy()
+            if (child_origin_rest - head).length > 1e-6:
+                created_bname = 'link.' + child_obj.name
+                conn = edit_bones.get(created_bname) or edit_bones.new(created_bname)
+                conn.head = head
+                conn.tail = child_origin_rest
+                conn.parent = parent_ebone
+                conn.use_deform = False
+
+        bpy.ops.object.mode_set(mode='OBJECT')
+        return created_bname
+
+    def configLink(self, bname):
+
+        mesh_name = bname + '.mesh'
+        if mesh_name in bpy.data.objects:
+            bpy.data.objects.remove(bpy.data.objects[mesh_name], do_unlink=True)
+
+        ob = bpy.data.objects['joint.cpb'].copy()
+        ob.data = ob.data.copy()
+        ob.location = (0.0, 0.0, 0.0)
+        ob.scale = (self.A, self.A, self.A)
+        ob.name = mesh_name
+        self.link_col.objects.link(ob)
+        return ob
+
+    def constructLink(self, parent_rig, bname, ob):
+
+        lnk_name = bname + '.link'
+        if lnk_name in bpy.data.objects:
+            bpy.data.objects.remove(bpy.data.objects[lnk_name], do_unlink=True)
+
+        lnk = bpy.data.armatures.new(bname + '.link.data')
+        lnk_rig = bpy.data.objects.new(lnk_name, lnk)
+        lnk_rig.location = (0.0, 0.0, 0.0)
+        lnk.show_names = True
+        lnk.display_type = 'STICK'
+        self.link_col.objects.link(lnk_rig)
+
+        bpy.ops.object.select_all(action='DESELECT')
+        lnk_rig.select_set(state=True)
+        bpy.context.view_layer.objects.active = lnk_rig
+        bpy.ops.object.mode_set(mode='EDIT')
+
+        link = lnk.edit_bones.new(bname)
+        link.head = (0.0, 0.0, 0.0)
+        link.tail = (0.0, self.Y, 0.0)
+
+        link_head = lnk.edit_bones.new('head')
+        link_head.head = (0.0, 0.0, 0.1)
+        link_head.tail = (0.0, 0.0, 0.0)
+        link_head.parent = link
+        link_head.inherit_scale = 'NONE'
+
+        link_tail = lnk.edit_bones.new('tail')
+        link_tail.head = (0.0, self.Y, 0.0)
+        link_tail.tail = (0.0, self.Y, -0.1)
+        link_tail.parent = link
+        link_tail.inherit_scale = 'NONE'
+
+        bpy.ops.object.mode_set(mode='OBJECT')
+
+        mod = ob.modifiers.new('MyRigModif', 'ARMATURE')
+        mod.object = lnk_rig
+        mod.use_bone_envelopes = False
+        mod.use_vertex_groups = True
+
+        pBase = lnk_rig.pose.bones[bname]
+        cns = pBase.constraints.new('COPY_LOCATION')
+        cns.name = 'Copy_Location'
+        cns.target = parent_rig
+        cns.subtarget = bname
+        cns.owner_space = 'WORLD'
+        cns.target_space = 'WORLD'
+
+        cns = pBase.constraints.new('COPY_ROTATION')
+        cns.name = 'Copy_Rotation'
+        cns.target = parent_rig
+        cns.subtarget = bname
+        cns.owner_space = 'WORLD'
+        cns.target_space = 'WORLD'
+
+        cns1 = pBase.constraints.new('STRETCH_TO')
+        cns1.name = 'Stretch'
+        cns1.target = parent_rig
+        cns1.subtarget = bname
+        cns1.head_tail = 1
+        cns1.rest_length = self.Y
+        cns1.influence = 1
+        cns1.keep_axis = 'PLANE_Z'
+        cns1.volume = 'NO_VOLUME'
+
+
 def main(origin):
     
     # create new collection
@@ -6048,6 +6477,7 @@ def main(origin):
     foots()
     footwork()
     alignment()
+    ParentConnector()
 
 if __name__ == "__main__":
     # renaming of corrada objects
