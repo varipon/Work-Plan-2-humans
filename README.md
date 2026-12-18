@@ -1,6 +1,8 @@
 # Work Plan 2 — Biomechanical Simulation of Humans
 
-Part of the **VARIPON / BFEA (Bio-inspired Formula-based Evolutionary Automaton)** project: converting nonlinear human voluntary movements into **constant-angular-velocity crank inputs** over hierarchical four-bar and 3-axis gimbal Formula linkages.
+> *From a single universal rotation, life’s voluntary motion emerges.*
+
+Part of the **VARIPON / BFEA (Bio-inspired Formula-based Emergent Automaton)** project: converting nonlinear human voluntary movements into **constant-angular-velocity crank inputs** over hierarchical four-bar and 3-axis gimbal Formula linkages.
 
 [✦ Open Holistic BFEA Cosmos & Interactive Formula Viewer](https://varipon.github.io/bfea-viewer/)
 
